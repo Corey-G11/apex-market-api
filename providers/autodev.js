@@ -8,6 +8,68 @@
 
 const BASE_URL = "https://api.auto.dev/listings";
 
+// ---- Model-name normalization -------------------------------------------
+// Auto.dev is strict about canonical model names: "F-150" matches 100+
+// listings but "F150" matches nothing. Users type either form, so we build a
+// short list of candidate spellings and try them in order (raw first, so a
+// correct query still costs a single API call).
+
+// Known specific cases, keyed by a normalized form (lowercased, no spaces/dashes).
+const MODEL_ALIASES = {
+  f150: "F-150",
+  f250: "F-250",
+  f350: "F-350",
+  f450: "F-450",
+  mache: "Mustang Mach-E", // Auto.dev catalogs it under the full name
+  "mustangmache": "Mustang Mach-E",
+  cx3: "CX-3",
+  cx5: "CX-5",
+  cx9: "CX-9",
+  cx30: "CX-30",
+  cx50: "CX-50",
+  cx90: "CX-90",
+  mx5: "MX-5",
+  model3: "Model 3",
+  modely: "Model Y",
+  models: "Model S",
+  modelx: "Model X",
+  crv: "CR-V",
+  hrv: "HR-V",
+  brv: "BR-V",
+  gtr: "GT-R",
+  wrx: "WRX",
+};
+
+const normKey = (s) => String(s || "").toLowerCase().replace(/[\s-]/g, "");
+
+// Returns an ordered, de-duplicated list of model spellings to try.
+export function modelCandidates(model) {
+  const raw = String(model || "").trim();
+  if (!raw) return [];
+  const out = [raw];
+  const push = (v) => {
+    if (v && !out.some((x) => x.toLowerCase() === v.toLowerCase())) out.push(v);
+  };
+
+  // 1. Explicit alias map (covers irregular cases like Mach-E, Model 3, CR-V).
+  push(MODEL_ALIASES[normKey(raw)]);
+
+  // 2. General letters+digits split: "F150" -> "F-150" / "F 150"; "CX5" -> "CX-5".
+  const m = raw.match(/^([A-Za-z]+)[\s-]?(\d+)([A-Za-z]*)$/);
+  if (m) {
+    const [, letters, digits, tail] = m;
+    push(`${letters}-${digits}${tail}`);
+    push(`${letters} ${digits}${tail}`);
+    push(`${letters}${digits}${tail}`);
+  }
+
+  // 3. Collapse an existing dash/space as a last resort ("F-150" -> "F150").
+  push(raw.replace(/[\s-]/g, ""));
+
+  return out;
+}
+// -------------------------------------------------------------------------
+
 // Interquartile-range outlier filter. Removes prices outside
 // [Q1 - 1.5*IQR, Q3 + 1.5*IQR]. Returns the original array if too small.
 function iqrFilter(values) {
@@ -60,14 +122,10 @@ function extractPrice(listing) {
   return null;
 }
 
-export async function getMarket({ year, make, model, trim, condition, mileage }) {
-  const apiKey = process.env.AUTO_DEV_API_KEY;
-  if (!apiKey) {
-    throw Object.assign(new Error("AUTO_DEV_API_KEY is not set"), { status: 503 });
-  }
-
-  // Auto.dev uses dotted field paths. Year accepts a single value or a
-  // dash range (e.g. "2018-2024"); a single year is an inclusive 1-element range.
+// Fetch listings for one specific model spelling. Returns a price summary, or
+// null when the API responded fine but matched no listings. Throws (with a
+// status) only on a real API/network error.
+async function fetchSummary({ apiKey, year, make, model, trim, condition }) {
   const params = new URLSearchParams();
   if (year) params.set("vehicle.year", String(year));
   if (make) params.set("vehicle.make", make);
@@ -77,12 +135,8 @@ export async function getMarket({ year, make, model, trim, condition, mileage })
   if (condition === "cpo" || condition === "certified") params.set("retailListing.cpo", "true");
 
   const url = `${BASE_URL}?${params.toString()}`;
-
   const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      Accept: "application/json",
-    },
+    headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
   });
 
   if (!res.ok) {
@@ -95,11 +149,41 @@ export async function getMarket({ year, make, model, trim, condition, mileage })
   const data = await res.json();
   const listings = data.data || data.records || data.listings || data.results || [];
   const prices = listings.map(extractPrice).filter((n) => n != null);
+  return summarize(prices); // null when no listings matched
+}
 
-  const summary = summarize(prices);
-  if (!summary) {
-    throw Object.assign(new Error("No listings found for that vehicle"), { status: 404 });
+export async function getMarket({ year, make, model, trim, condition, mileage }) {
+  const apiKey = process.env.AUTO_DEV_API_KEY;
+  if (!apiKey) {
+    throw Object.assign(new Error("AUTO_DEV_API_KEY is not set"), { status: 503 });
   }
+
+  // Try the raw model first (correct queries cost one call), then canonical
+  // variants like F150 -> F-150. Trim only narrows; if a trimmed query finds
+  // nothing we also retry the same model without a trim.
+  const candidates = model ? modelCandidates(model) : [null];
+
+  let summary = null;
+  let matchedModel = model;
+  for (const cand of candidates) {
+    summary = await fetchSummary({ apiKey, year, make, model: cand, trim, condition });
+    if (!summary && trim) {
+      summary = await fetchSummary({ apiKey, year, make, model: cand, trim: "", condition });
+    }
+    if (summary) {
+      matchedModel = cand;
+      break;
+    }
+  }
+
+  if (!summary) {
+    throw Object.assign(new Error("No market data for this vehicle"), { status: 404 });
+  }
+
+  const corrected =
+    matchedModel && model && matchedModel.toLowerCase() !== String(model).toLowerCase()
+      ? ` Matched as "${matchedModel}".`
+      : "";
 
   return {
     low: summary.low,
@@ -107,9 +191,9 @@ export async function getMarket({ year, make, model, trim, condition, mileage })
     high: summary.high,
     currency: "USD",
     asOf: new Date().toISOString(),
-    note: `Based on ${summary.count} nationwide listings (IQR-filtered)${
-      mileage ? `; mileage ${mileage} not used to narrow set` : ""
-    }.`,
+    note: `Based on ${summary.count} nationwide listings (IQR-filtered).${corrected}${
+      mileage ? ` Mileage ${mileage} not used to narrow set.` : ""
+    }`,
     sources: ["auto.dev"],
   };
 }

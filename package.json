@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "test": "node --test",
     "check": "node --check server.js && node --check cache.js && node --check providers/index.js && node --check providers/autodev.js && node --check providers/marketcheck.js"
   },
   "dependencies": {
