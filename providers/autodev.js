@@ -39,8 +39,12 @@ function summarize(prices) {
 }
 
 // Pull a numeric price out of a listing regardless of field naming.
+// Auto.dev nests the price under retailListing.price; older/flat shapes are
+// kept as fallbacks so the provider is resilient to response changes.
 function extractPrice(listing) {
   const candidates = [
+    listing.retailListing?.price,
+    listing.retailListing?.priceUnformatted,
     listing.price,
     listing.priceUnformatted,
     listing.price_unformatted,
@@ -62,12 +66,15 @@ export async function getMarket({ year, make, model, trim, condition, mileage })
     throw Object.assign(new Error("AUTO_DEV_API_KEY is not set"), { status: 503 });
   }
 
+  // Auto.dev uses dotted field paths. Year accepts a single value or a
+  // dash range (e.g. "2018-2024"); a single year is an inclusive 1-element range.
   const params = new URLSearchParams();
-  if (year) params.set("year_min", String(year)), params.set("year_max", String(year));
-  if (make) params.set("make", make);
-  if (model) params.set("model", model);
-  if (trim) params.set("trim", trim);
-  if (condition) params.set("condition", condition);
+  if (year) params.set("vehicle.year", String(year));
+  if (make) params.set("vehicle.make", make);
+  if (model) params.set("vehicle.model", model);
+  if (trim) params.set("vehicle.trim", trim);
+  // CPO is the only condition-like filter Auto.dev exposes.
+  if (condition === "cpo" || condition === "certified") params.set("retailListing.cpo", "true");
 
   const url = `${BASE_URL}?${params.toString()}`;
 
@@ -86,7 +93,7 @@ export async function getMarket({ year, make, model, trim, condition, mileage })
   }
 
   const data = await res.json();
-  const listings = data.records || data.listings || data.results || data.data || [];
+  const listings = data.data || data.records || data.listings || data.results || [];
   const prices = listings.map(extractPrice).filter((n) => n != null);
 
   const summary = summarize(prices);
