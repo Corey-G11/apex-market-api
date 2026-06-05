@@ -1,0 +1,21 @@
+{
+  "name": "apex-market-api",
+  "version": "1.0.0",
+  "description": "AutoAPEX market pricing backend — fetches nationwide US car listings and returns an IQR-filtered market summary.",
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "check": "node --check server.js && node --check cache.js && node --check providers/index.js && node --check providers/autodev.js && node --check providers/marketcheck.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "ioredis": "^5.4.1"
+  }
+}

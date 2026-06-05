@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: apex-market-api
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: DATA_PROVIDER
+        value: autodev
+      - key: AUTO_DEV_API_KEY
+        sync: false # set in Render dashboard
+      - key: MARKETCHECK_API_KEY
+        sync: false # set in Render dashboard (only if using marketcheck)
+      - key: ALLOWED_ORIGIN
+        value: "*"
+      - key: CACHE_TTL_MIN
+        value: "360"
