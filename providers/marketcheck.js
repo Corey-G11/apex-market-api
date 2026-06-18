@@ -54,7 +54,7 @@ export async function getMarket({ year, make, model, trim, condition, mileage })
     high,
     currency: "USD",
     asOf: new Date().toISOString(),
-    note: `MarketCheck price aggregate${count != null ? ` across ${count} listings` : ""}${
+    note: `Based on the MarketCheck price aggregate${count != null ? ` across ${count} listings` : ""}${
       mileage ? `; mileage ${mileage} not used to narrow set` : ""
     }.`,
     sources: ["marketcheck.com"],
